@@ -60,6 +60,7 @@ struct Traits {
 #ifdef ENABLE_OBS
   typedef ufo::ObsLocalization<GeometryIterator> ObsLocalization;
 #endif
+  static void registerNorms() {}
 };
 
 }  // namespace vind

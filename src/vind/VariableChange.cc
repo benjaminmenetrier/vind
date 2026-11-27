@@ -99,29 +99,4 @@ void VariableChange::changeVar(State & x,
 
 // -----------------------------------------------------------------------------
 
-void VariableChange::changeVarInverse(State & x,
-                                      const oops::Variables & vars_out) const {
-  oops::Log::trace() << classname() << "::changeVarInverse starting" << std::endl;
-
-  if (vader_) {
-    // State to FieldSet
-    atlas::FieldSet fset;
-    x.toFieldSet(fset);
-
-    // Call vader
-    oops::Variables varsCha(vars_out);
-    vader_->changeVar(fset, varsCha);
-
-    // FieldSet to State
-    x.fromFieldSet(fset);
-  } else {
-    // Not implemented yet
-    throw eckit::NotImplemented("changeVarInverse not implemented", Here());
-  }
-
-  oops::Log::trace() << classname() << "::changeVarInverse done" << std::endl;
-}
-
-// -----------------------------------------------------------------------------
-
 }  // namespace vind

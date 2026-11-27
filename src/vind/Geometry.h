@@ -58,7 +58,7 @@ class Geometry : public util::Printable,
   std::vector<size_t> variableSizes(const std::vector<std::string> &) const;
 
   // Levels direction
-  bool levelsAreTopDown() const
+  const bool levelsAreTopDown() const
     {return levelsAreTopDown_;}
 
   // Levels counter origin
@@ -182,9 +182,6 @@ class Geometry : public util::Printable,
 
   // Variable alias
   std::vector<std::pair<std::string, std::string>> alias_;
-
-  // Variable transform
-  std::vector<eckit::LocalConfiguration> transform_;
 
   // IO configuration
   eckit::LocalConfiguration io_;

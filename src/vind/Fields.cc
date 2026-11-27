@@ -27,6 +27,7 @@
 #include "eckit/exception/Exceptions.h"
 #include "eckit/mpi/Comm.h"
 
+#include "oops/mpi/mpi.h"
 #include "oops/util/ConfigFunctions.h"
 #include "oops/util/ConfigHelpers.h"
 #include "oops/util/FieldSetHelpers.h"
@@ -581,6 +582,43 @@ void Fields::schur_product_with(const Fields & fld2) {
 
 // -----------------------------------------------------------------------------
 
+void Fields::schur_quotient_with(const Fields & fld2) {
+  oops::Log::trace() << classname() << "::schur_quotient_with starting" << std::endl;
+
+  // Check that fields are compatible
+  ASSERT(checkFieldsCompatible(fld2));
+
+  // Contract of oops::util::divideFieldSets: a zero denominator over a zero numerator
+  // leaves the value alone, and is an error over a non-zero numerator.
+  for (const auto & var : vars_) {
+    atlas::Field field = fset_[var.name()];
+    const std::string gmaskName = "gmask_" + std::to_string(geom_.groupIndex(var.name()));
+    const auto gmaskView = atlas::array::make_view<int, 2>(geom_.fields()[gmaskName]);
+    const atlas::Field field2 = fld2.fset_[var.name()];
+    if (field.rank() == 2) {
+      auto view = atlas::array::make_view<double, 2>(field);
+      const auto view2 = atlas::array::make_view<double, 2>(field2);
+      for (atlas::idx_t jnode = 0; jnode < field.shape(0); ++jnode) {
+        for (atlas::idx_t jlevel = 0; jlevel < field.shape(1); ++jlevel) {
+          if (gmaskView(jnode, jlevel) == 1) {
+            if (view2(jnode, jlevel) != 0.0) {
+              view(jnode, jlevel) /= view2(jnode, jlevel);
+            } else if (view(jnode, jlevel) != 0.0) {
+              throw eckit::BadValue(classname() + "::schur_quotient_with: divide by zero",
+                                    Here());
+            }
+          }
+        }
+      }
+      field.set_dirty(field.dirty() || field2.dirty());
+    }
+  }
+
+  oops::Log::trace() << classname() << "::schur_quotient_with done" << std::endl;
+}
+
+// -----------------------------------------------------------------------------
+
 void Fields::random(const int & seed) {
   oops::Log::trace() << classname() << "::random starting" << std::endl;
 
@@ -1105,6 +1143,15 @@ double Fields::norm() const {
 
 // -----------------------------------------------------------------------------
 
+void Fields::allReduceInPlace(const eckit::mpi::Comm & comm) {
+  oops::mpi::allReduceInPlace(comm, fset_);
+  // The typed op subsumes the synchronizeFields() its call sites used to make
+  // explicitly, which for quench is where duplicate points get reset.
+  synchronizeFields();
+}
+
+// -----------------------------------------------------------------------------
+
 size_t Fields::serialSize() const {
   oops::Log::trace() << classname() << "::serialSize starting" << std::endl;
 
@@ -1366,24 +1413,24 @@ void Fields::print(std::ostream & os) const {
     const double tiny = 1.0e-12*std::max({std::abs(zzmin), std::abs(zzmax), std::abs(zzave),
       std::abs(zzstd)});
     os << prefix << "  - " << var.name() << " (" << field.shape(1) << " levels):" << std::endl;
-    if ((std::abs(zzmin) > 0.0) && (std::abs(zzmin) < tiny)) {
-      os << prefix << "    + min    ~ 0" << std::endl;
+    if (std::abs(zzmin) < tiny) {
+      os << prefix << "    + min close to zero" << std::endl;
     } else {
       os << prefix << "    + min    = " << zzmin << std::endl;
     }
-    if ((std::abs(zzmax) > 0.0) && (std::abs(zzmax) < tiny)) {
-      os << prefix << "    + max    ~ 0" << std::endl;
+    if (std::abs(zzmax) < tiny) {
+      os << prefix << "    + max close to zero" << std::endl;
     } else {
       os << prefix << "    + max    = " << zzmax << std::endl;
     }
     if (zzmin != zzmax) {
-      if ((std::abs(zzave) > 0.0) && (std::abs(zzave) < tiny)) {
-        os << prefix << "    + mean   ~ 0" << std::endl;
+      if (std::abs(zzave) < tiny) {
+        os << prefix << "    + mean close to zero" << std::endl;
       } else {
         os << prefix << "    + mean   = " << zzave << std::endl;
       }
-      if ((std::abs(zzstd) > 0.0) && (std::abs(zzstd) < tiny)) {
-        os << prefix << "    + stddev ~ 0" << std::endl;
+      if (std::abs(zzstd) < tiny) {
+        os << prefix << "    + stddev close to zero" << std::endl;
       } else {
         os << prefix << "    + stddev = " << zzstd << std::endl;
       }
