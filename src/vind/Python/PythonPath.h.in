@@ -19,4 +19,4 @@ std::string venvSitePackages() {
   return "VENV_SITE_PACKAGES";
 }
 
-}
+}  // namespace vind

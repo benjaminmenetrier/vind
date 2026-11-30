@@ -1338,29 +1338,37 @@ void Fields::setLocal(const oops::LocalIncrement & localIncrement,
 void Fields::print(std::ostream & os) const {
   oops::Log::trace() << classname() << "::print starting" << std::endl;
 
+  // Output string stream
+  std::stringstream ss;
+  ss << std::setprecision(os.precision());
+
   // Print header
-  os << std::endl;
   std::string prefix;
   if (os.rdbuf() == oops::Log::info().rdbuf()) {
     prefix = "Info     : ";
   }
-  os << prefix << "  Geometry: " << geom_.grid().name() << " [" << geom_.grid().size() << "]"
+  ss << std::endl;
+
+  // Print geometry
+  ss << prefix << "  Geometry: " << geom_.grid().name() << " [" << geom_.grid().size() << "]"
     << std::endl;
-  os << prefix << "  Fields:";
+
+  // Print fields
+  ss << prefix << "  Fields:";
 
   // Get owned view
   const auto ownedView = atlas::array::make_view<int, 2>(geom_.fields()["owned"]);
 
+  // Initialization
+  std::vector<double> minVec(vars_.size(), std::numeric_limits<double>::max());
+  std::vector<double> maxVec(vars_.size(), -std::numeric_limits<double>::max());
+  std::vector<double> avgVec(vars_.size(), 0.0);
+  std::vector<double> stdVec(vars_.size(), 0.0);
+  std::vector<int> countVec(vars_.size(), 0);
+
+  // Loop over variables
+  size_t i = 0;
   for (const auto & var : vars_) {
-    os << std::endl;
-
-    // Initialization
-    double zzmin = std::numeric_limits<double>::max();
-    double zzmax = -std::numeric_limits<double>::max();
-    double zzave = 0.0;
-    double zzstd = 0.0;
-    int counter = 0;
-
     // Get field
     atlas::Field field = fset_[var.name()];
 
@@ -1373,69 +1381,97 @@ void Fields::print(std::ostream & os) const {
       auto view = atlas::array::make_view<double, 2>(field);
       for (atlas::idx_t jnode = 0; jnode < field.shape(0); ++jnode) {
         for (atlas::idx_t jlevel = 0; jlevel < field.shape(1); ++jlevel) {
-          if (gmaskView(jnode, jlevel) == 1 && ownedView(jnode, 0) == 1) {
-            zzmin = (view(jnode, jlevel) < zzmin) ? view(jnode, jlevel) : zzmin;
-            zzmax = (view(jnode, jlevel) > zzmax) ? view(jnode, jlevel) : zzmax;
-            zzave += view(jnode, jlevel);
-            ++counter;
+          if ((gmaskView(jnode, jlevel) == 1) && (ownedView(jnode, 0) == 1)) {
+            minVec[i] = (view(jnode, jlevel) < minVec[i]) ? view(jnode, jlevel) : minVec[i];
+            maxVec[i] = (view(jnode, jlevel) > maxVec[i]) ? view(jnode, jlevel) : maxVec[i];
+            avgVec[i] += view(jnode, jlevel);
+            ++countVec[i];
           }
         }
       }
     }
+    ++i;
+  }
 
-    // Communication
-    geom_.getComm().allReduceInPlace(zzmin, eckit::mpi::min());
-    geom_.getComm().allReduceInPlace(zzmax, eckit::mpi::max());
-    geom_.getComm().allReduceInPlace(zzave, eckit::mpi::sum());
-    geom_.getComm().allReduceInPlace(counter, eckit::mpi::sum());
-    zzave /= static_cast<double>(counter);
+  // Communication
+  geom_.getComm().allReduceInPlace(minVec.begin(), minVec.end(), eckit::mpi::min());
+  geom_.getComm().allReduceInPlace(maxVec.begin(), maxVec.end(), eckit::mpi::max());
+  geom_.getComm().allReduceInPlace(avgVec.begin(), avgVec.end(), eckit::mpi::sum());
+  geom_.getComm().allReduceInPlace(countVec.begin(), countVec.end(), eckit::mpi::sum());
 
-    // Accumulate standard-deviation
+  // Loop over variables
+  i = 0;
+  for (const auto & var : vars_) {
+    // Get field
+    atlas::Field field = fset_[var.name()];
+
+    // Get mask view
+    const std::string gmaskName = "gmask_" + std::to_string(geom_.groupIndex(var.name()));
+    const auto gmaskView = atlas::array::make_view<int, 2>(geom_.fields()[gmaskName]);
+
+    // Normalize average vector and compute variance vector
     if (field.rank() == 2) {
+      avgVec[i] /= static_cast<double>(countVec[i]);
       auto view = atlas::array::make_view<double, 2>(field);
       for (atlas::idx_t jnode = 0; jnode < field.shape(0); ++jnode) {
         for (atlas::idx_t jlevel = 0; jlevel < field.shape(1); ++jlevel) {
-          if (gmaskView(jnode, jlevel) == 1 && ownedView(jnode, 0) == 1) {
-            zzstd += (view(jnode, jlevel)-zzave)*(view(jnode, jlevel)-zzave);
+          if ((gmaskView(jnode, jlevel) == 1) && (ownedView(jnode, 0) == 1)) {
+            stdVec[i] += (view(jnode, jlevel)-avgVec[i])*(view(jnode, jlevel)-avgVec[i]);
           }
         }
       }
     }
-
-    // Communication
-    geom_.getComm().allReduceInPlace(zzstd, eckit::mpi::sum());
-
-    // Normalize standard-deviation
-    zzstd /= static_cast<double>(counter-1);
-    zzstd = std::sqrt(zzstd);
-
-    // Print results
-    const double tiny = 1.0e-12*std::max({std::abs(zzmin), std::abs(zzmax), std::abs(zzave),
-      std::abs(zzstd)});
-    os << prefix << "  - " << var.name() << " (" << field.shape(1) << " levels):" << std::endl;
-    if (std::abs(zzmin) < tiny) {
-      os << prefix << "    + min close to zero" << std::endl;
-    } else {
-      os << prefix << "    + min    = " << zzmin << std::endl;
-    }
-    if (std::abs(zzmax) < tiny) {
-      os << prefix << "    + max close to zero" << std::endl;
-    } else {
-      os << prefix << "    + max    = " << zzmax << std::endl;
-    }
-    if (zzmin != zzmax) {
-      if (std::abs(zzave) < tiny) {
-        os << prefix << "    + mean close to zero" << std::endl;
-      } else {
-        os << prefix << "    + mean   = " << zzave << std::endl;
-      }
-      if (std::abs(zzstd) < tiny) {
-        os << prefix << "    + stddev close to zero" << std::endl;
-      } else {
-        os << prefix << "    + stddev = " << zzstd << std::endl;
-      }
-    }
+    ++i;
   }
+
+  // Communication
+  geom_.getComm().allReduceInPlace(stdVec.begin(), stdVec.end(), eckit::mpi::sum());
+
+  // Loop over variables
+  i = 0;
+  for (const auto & var : vars_) {
+    // Get field
+    atlas::Field field = fset_[var.name()];
+
+    if (field.rank() == 2) {
+      // Normalize standard-deviation
+      stdVec[i] /= static_cast<double>(countVec[i]-1);
+      stdVec[i] = std::sqrt(stdVec[i]);
+
+      // Print results
+      const double tiny = 1.0e-12*std::max({std::abs(minVec[i]), std::abs(maxVec[i]),
+        std::abs(avgVec[i]), std::abs(stdVec[i])});
+      ss << std::endl;
+      ss << prefix << "  - " << var.name() << " (" << field.shape(1) << " levels):"
+         << std::endl;
+      if (std::abs(minVec[i]) < tiny) {
+        ss << prefix << "    + min close to zero" << std::endl;
+      } else {
+        ss << prefix << "    + min    = " << minVec[i] << std::endl;
+      }
+      if (std::abs(maxVec[i]) < tiny) {
+        ss << prefix << "    + max close to zero" << std::endl;
+      } else {
+        ss << prefix << "    + max    = " << maxVec[i] << std::endl;
+      }
+      if (minVec[i] != maxVec[i]) {
+        if (std::abs(avgVec[i]) < tiny) {
+          ss << prefix << "    + mean close to zero" << std::endl;
+        } else {
+          ss << prefix << "    + mean   = " << avgVec[i] << std::endl;
+        }
+        if (std::abs(stdVec[i]) < tiny) {
+          ss << prefix << "    + stddev close to zero" << std::endl;
+        } else {
+          ss << prefix << "    + stddev = " << stdVec[i] << std::endl;
+        }
+      }
+    }
+    ++i;
+  }
+
+  // Print stringstream
+  os << ss.str();
 
   oops::Log::trace() << classname() << "::print done" << std::endl;
 }
